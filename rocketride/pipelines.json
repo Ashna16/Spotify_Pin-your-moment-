@@ -1,0 +1,139 @@
+{
+  "pipelines": [
+    {
+      "id": "moment_ingestion_pipeline",
+      "name": "Moment Ingestion Pipeline",
+      "nodes": [
+        {
+          "id": "input",
+          "type": "http_input",
+          "label": "Pin Event Input",
+          "config": {
+            "fields": [
+              "song_id", "title", "artist",
+              "timestamp_seconds", "emotion_tag",
+              "note", "energy", "valence",
+              "tempo", "mood_cluster", "user_id"
+            ]
+          }
+        },
+        {
+          "id": "llm_profile",
+          "type": "llm_node",
+          "label": "Claude — Moment Profiler",
+          "config": {
+            "provider": "butterbase_gateway",
+            "model": "claude-sonnet-4-20250514",
+            "task": "Generate emotional moment profile JSON",
+            "system": "You generate emotional music moment profiles. Return only valid JSON, no markdown, no backticks.",
+            "prompt_template": "User pinned a moment at {{timestamp_seconds}}s in '{{title}}' by {{artist}}. Emotion: {{emotion_tag}}. Note: '{{note}}'. Audio: energy={{energy}}, valence={{valence}}, tempo={{tempo}}bpm, mood_cluster={{mood_cluster}}. Return JSON: { primary_emotion: string, intensity: number (1-10), mood_description: string (max 12 words), keywords: string[] (3 items), memory_summary: string (1 sentence), lastfm_seed_tags: string[] (3 lastfm style tags) }"
+          }
+        },
+        {
+          "id": "xtrace_write",
+          "type": "memory_write",
+          "label": "XTrace — Write Episode Memory",
+          "config": {
+            "provider": "xtrace",
+            "memory_type": "episode_fact"
+          }
+        },
+        {
+          "id": "db_save",
+          "type": "database_write",
+          "label": "Butterbase — Save Moment",
+          "config": {
+            "provider": "butterbase",
+            "table": "pinned_moments"
+          }
+        }
+      ],
+      "edges": [
+        { "from": "input", "to": "llm_profile" },
+        { "from": "llm_profile", "to": "xtrace_write" },
+        { "from": "llm_profile", "to": "db_save" }
+      ]
+    },
+    {
+      "id": "recommendation_pipeline",
+      "name": "Recommendation Pipeline",
+      "nodes": [
+        {
+          "id": "input",
+          "type": "http_input",
+          "label": "Generate Request",
+          "config": { "fields": ["user_id"] }
+        },
+        {
+          "id": "xtrace_search",
+          "type": "memory_search",
+          "label": "XTrace — Search Emotional Memory",
+          "config": {
+            "provider": "xtrace",
+            "query": "emotional music moments"
+          }
+        },
+        {
+          "id": "db_fetch",
+          "type": "database_read",
+          "label": "Butterbase — Fetch Top Moments",
+          "config": {
+            "provider": "butterbase",
+            "table": "pinned_moments"
+          }
+        },
+        {
+          "id": "lastfm",
+          "type": "api_call",
+          "label": "Last.fm — Similar Tracks",
+          "config": {
+            "provider": "lastfm",
+            "method": "track.getSimilar",
+            "parallel": true
+          }
+        },
+        {
+          "id": "llm_playlist",
+          "type": "llm_node",
+          "label": "Claude — Playlist Narrator",
+          "config": {
+            "provider": "butterbase_gateway",
+            "model": "claude-sonnet-4-20250514",
+            "task": "Generate playlist narrative and recommendations",
+            "system": "You explain music recommendations based on emotional memory. Return only valid JSON, no markdown.",
+            "prompt_template": "User XTrace memories: {{xtrace_memories}}. Top pinned moments: {{moments_summary}}. Last.fm similar tracks: {{lastfm_results}}. For each track explain in max 10 words why it matches this user's emotional fingerprint. Return JSON: { playlist_name: string, narrative: string (2 sentences), recommendations: [{ title, artist, embed_url, similarity_reason, source_moment_id, mood_cluster }], memory_citations: string[] }"
+          }
+        },
+        {
+          "id": "xtrace_artifact",
+          "type": "artifact_write",
+          "label": "XTrace — Store Playlist Artifact",
+          "config": {
+            "provider": "xtrace",
+            "artifact_type": "playlist",
+            "with_provenance": true
+          }
+        },
+        {
+          "id": "db_save",
+          "type": "database_write",
+          "label": "Butterbase — Save Playlist",
+          "config": {
+            "provider": "butterbase",
+            "table": "playlists"
+          }
+        }
+      ],
+      "edges": [
+        { "from": "input", "to": "xtrace_search" },
+        { "from": "input", "to": "db_fetch" },
+        { "from": "db_fetch", "to": "lastfm" },
+        { "from": "xtrace_search", "to": "llm_playlist" },
+        { "from": "lastfm", "to": "llm_playlist" },
+        { "from": "db_fetch", "to": "llm_playlist" },
+        { "from": "llm_playlist", "to": "xtrace_artifact" },
+        { "from": "llm_playlist", "to": "db_save" }
+      ]
+    }
+  ]
+}
